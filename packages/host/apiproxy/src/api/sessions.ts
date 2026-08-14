@@ -86,7 +86,7 @@ export interface SessionProjectionsBlock {
 /** Browser-submitted prompt content; the host promotes image bytes to durable references. */
 export type PromptContentPart =
   | { type: 'text'; text: string }
-  | { type: 'image'; mediaType: ImageMediaType; data: string; name?: string }
+  | { type: 'image'; mediaType: ImageMediaType; data: string; name?: string; description?: string }
 
 /** Complete model selection for one session. */
 export interface ModelSelection {

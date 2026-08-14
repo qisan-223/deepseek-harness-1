@@ -12,7 +12,8 @@ import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatu
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import { contentHasImage, createUserMessage, freezeMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, freezeMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { describeImage, resolveVisionApiKey } from './vision-bridge.ts'
 import { errorChain } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageSource } from '@deepseek-ai/dsh-llm'
 import { isAppendSurfaceEvent, isJsonValue } from '@deepseek-ai/dsh-session'
@@ -147,6 +148,40 @@ function decodeBase64(data: string): Uint8Array {
   return new Uint8Array(decoded)
 }
 
+/** Convert image prompt parts into text descriptions through the vision bridge. */
+async function bridgePromptImages(ctx: Context, content: readonly PromptContentPart[]): Promise<PromptContentPart[]> {
+  const apiKey = await resolveVisionApiKey(ctx)
+  if (apiKey === undefined) {
+    throw new AttachmentError(
+      '[VB-2026-08-14] The current model cannot take images, and no vision-bridge API key is configured'
+      + ' (store GLM_VISION_API_KEY in the credentials document or export it).',
+      'VISION_BRIDGE_NO_KEY',
+    )
+  }
+  const parts: PromptContentPart[] = []
+  for (const part of content) {
+    if (part.type === 'text') {
+      parts.push(part)
+      continue
+    }
+    let description: string
+    try {
+      description = await describeImage(apiKey, decodeBase64(part.data), part.mediaType)
+    } catch (error: unknown) {
+      throw new AttachmentError(
+        `Unable to describe the pasted image through the vision bridge: ${error instanceof Error ? error.message : String(error)}`,
+        'VISION_BRIDGE_FAILED',
+      )
+    }
+    // Keep the image itself (persisted as a durable attachment so the
+    // conversation shows its thumbnail) and carry the text description in a
+    // hidden field the serializer folds into model input but the UI never
+    // renders.
+    parts.push({ ...part, description })
+  }
+  return parts
+}
+
 /** Validate one prompt as a batch before publishing any durable image object. */
 async function durablePromptContent(ctx: Context, content: readonly PromptContentPart[]): Promise<ContentBlock[]> {
   if (content.every(part => part.type === 'text')) {
@@ -182,7 +217,11 @@ async function durablePromptContent(ctx: Context, content: readonly PromptConten
       mediaType: item.part.mediaType,
       ...item.part.name === undefined ? {} : { name: item.part.name },
     })
-    blocks.push({ type: 'image', attachment })
+    blocks.push({
+      type: 'image',
+      attachment,
+      ...item.part.description === undefined ? {} : { description: item.part.description },
+    })
   }
   return blocks
 }
@@ -231,9 +270,14 @@ function imageInEvent(event: SessionEvent, match: (ref: ImageAttachmentRef) => b
   return undefined
 }
 
-/** True when the current model-visible surface contains an image. */
-function messagesHaveImage(messages: readonly { content: readonly ContentBlock[] }[]): boolean {
-  return messages.some(message => contentHasImage(message.content))
+/** True when content carries an image without a text description (a raw vision image a text-only model cannot reason over). */
+function contentHasUndescribedImage(content: readonly ContentBlock[]): boolean {
+  return content.some(block => block.type === 'image' && block.description === undefined)
+}
+
+/** True when the current model-visible surface contains an undescribed image. */
+function messagesHaveUndescribedImage(messages: readonly { content: readonly ContentBlock[] }[]): boolean {
+  return messages.some(message => contentHasUndescribedImage(message.content))
 }
 
 /** Resolve the first reference matching one opaque id. */
@@ -2293,8 +2337,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
                 : { reasoningEffort: ReasoningEffortId(reasoningEffort) },
             })
             const pendingImage = [...found.agent.inbox.nextTurn, ...found.agent.inbox.nextStep]
-              .some(message => contentHasImage(message.content))
-            if (pendingImage || messagesHaveImage(found.agent.session.deriveMessages())) {
+              .some(message => contentHasUndescribedImage(message.content))
+            if (pendingImage || messagesHaveUndescribedImage(found.agent.session.deriveMessages())) {
               const info = await ctx.llm.resolveModelInfo(resolved.provider, resolved.model)
               if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
                 return err(request, {
@@ -2482,18 +2526,17 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         const hasImage = content.some(part => part.type === 'image')
         const admit = async (): Promise<RpcResponse<{ accepted: true }>> => {
           try {
+            let effectiveContent = content
             if (hasImage) {
               const current = selectionFor(agent).current
               const modelInfo = await ctx.llm.resolveModelInfo(current.provider, current.model)
               if (modelInfo.inputModalities !== undefined && !modelInfo.inputModalities.includes('image')) {
-                return err(request, {
-                  code: 'attachment-error',
-                  message: `Model "${current.model}" does not support image input.`,
-                  details: { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
-                })
+                // The model cannot see images: convert them to text descriptions
+                // through the vision bridge instead of refusing the prompt.
+                effectiveContent = await bridgePromptImages(ctx, content)
               }
             }
-            const durable = await durablePromptContent(ctx, content)
+            const durable = await durablePromptContent(ctx, effectiveContent)
             const message: UserMessage = createUserMessage({ content: durable, source })
             if (mode === 'steer') agent.steer(message)
             else agent.followup(message)

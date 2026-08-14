@@ -72,6 +72,8 @@ export interface ImageBlock {
   type: 'image'
   /** Immutable bytes and intrinsic display metadata owned by the attachment service. */
   attachment: ImageAttachmentRef
+  /** Optional vision-model text description, carried for text-only models to reason over without rendering it. */
+  description?: string
 }
 
 /** A tool invocation requested by the model. */
