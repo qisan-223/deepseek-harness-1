@@ -148,7 +148,19 @@ function decodeBase64(data: string): Uint8Array {
   return new Uint8Array(decoded)
 }
 
-/** Convert image prompt parts into text descriptions through the vision bridge. */
+/**
+ * Vision bridge: make pasted images usable by a text-only model.
+ *
+ * Invoked from prompt admission when the selected model's `inputModalities`
+ * exclude `image`. Each image part is sent to the Zhipu GLM vision API and the
+ * returned description is attached to the image part as a hidden
+ * `description` field — the image itself is KEPT (durablePromptContent later
+ * persists it, so the conversation shows a thumbnail) and NO visible text
+ * block is emitted. The text-only serializer (llm-deepseek serialize.ts)
+ * folds `description` into model input, and selectModel only rejects images
+ * lacking a description. See ImageBlock.description in dsh-llm for the full
+ * contract.
+ */
 async function bridgePromptImages(ctx: Context, content: readonly PromptContentPart[]): Promise<PromptContentPart[]> {
   const apiKey = await resolveVisionApiKey(ctx)
   if (apiKey === undefined) {

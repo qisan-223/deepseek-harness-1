@@ -52,7 +52,18 @@ function resolveThinking(options: GenerateOptions, defaults: RequestDefaults): R
   return defaults.thinking === undefined ? {} : { thinking: defaults.thinking }
 }
 
-/** Join the text blocks of a message (used for user/tool-result content), folding image descriptions for text-only models. */
+/**
+ * Join the text blocks of a message (used for user/tool-result content).
+ *
+ * The DeepSeek chat-completions route is text-only, so image blocks never go
+ * on the wire. Images pasted through the vision bridge carry a hidden
+ * `description` (see ImageBlock.description / bridgePromptImages in
+ * api-proxy); this function folds that text into the model input so the
+ * model can reason about the image, while the UI keeps showing only the
+ * thumbnail. Images WITHOUT a description contribute nothing (the text-only
+ * route cannot serve them — such a message should never reach here, because
+ * selectModel rejects undescribed images for text-only models).
+ */
 function flattenText(blocks: ContentBlock[]): string {
   return blocks
     .flatMap((block) => {
