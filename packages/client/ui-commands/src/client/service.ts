@@ -12,6 +12,9 @@ import type { Context } from '@deepseek-ai/cordis'
 // Type-only: pulls the ctx.remote merge and the forwarded-event key face
 // (`commands/change` rides the allowlist) into this program.
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
+// Type-only: pulls the ctx.locale merge and the bound-translate currency for
+// host command description localization.
+import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { CommandResult } from '@deepseek-ai/dsh-commands/types'
 import type { ClientContext, ISessions, SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import type {
@@ -21,6 +24,7 @@ import type {
 import type { CommandContribution, CommandDecoration, CommandUiContract } from './contract.ts'
 import type { CommandDescriptor } from './directory.ts'
 import { CommandDirectory } from './directory.ts'
+import type { CommandKey } from './locales.ts'
 import { PopupSelectController } from './popup.ts'
 import type { TokenSegment } from './popup.ts'
 
@@ -116,12 +120,31 @@ function fuzzyCandidates(candidates: readonly InputTriggerCandidate[], rawQuery:
   return ranked.map(match => match.candidate)
 }
 
+/**
+ * Localize one host command description through the `command` namespace,
+ * keyed by command name (`description.<name>`). A missing key — unknown
+ * command or no locale registry — keeps the host description verbatim (the
+ * locale lookup chain returns an unknown key itself).
+ * @param t - the bound command-namespace translate, or undefined without a locale registry.
+ * @param name - host command name (the dictionary key suffix).
+ * @param fallback - the host-provided description.
+ * @returns the localized description when the key resolves, else the fallback.
+ */
+function localizeDescription(t: TranslateNS<'command'> | undefined, name: string, fallback: string): string {
+  if (t === undefined) return fallback
+  const key = `description.${name}` as CommandKey
+  const value = t(key)
+  return value === key ? fallback : value
+}
+
 /** Command surface: session-keyed directory + '/' source + contribution registry + per-session popups. */
 export class CommandUiRuntime extends Service implements CommandUiContract {
   static inject = ['inputTriggers', 'sessions', 'remote', 'remote.commands']
 
   private readonly directory: CommandDirectory
   private readonly live: LiveState = { contributions: new Map(), decorations: new Map(), popups: new Map() }
+  /** Command-namespace translate for host description localization; undefined without a locale registry. */
+  private readonly commandT: TranslateNS<'command'> | undefined
 
   /**
    * @param ctx - owning root context (plugin fiber; the service registers
@@ -137,6 +160,10 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     })
     const inputTriggers = ctx.get('inputTriggers')
     if (inputTriggers === undefined) throw new Error('ui-commands: slash service unavailable')
+    // Optional dependency (test benches may run without the locale registry):
+    // the bound translate reads the active locale at call time, so a language
+    // switch is reflected on the next menu pull.
+    this.commandT = ctx.get('locale')?.bind('command')
     ctx.effect(() => inputTriggers.registerSource({
       trigger: '/',
       name: 'command',
@@ -246,7 +273,11 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     const seen = new Set<string>()
     for (const c of list) {
       seen.add(c.name)
-      rows.push({ name: c.name, description: c.description, ...(c.input !== undefined ? { hint: c.input.hint } : {}) })
+      rows.push({
+        name: c.name,
+        description: localizeDescription(this.commandT, c.name, c.description),
+        ...(c.input !== undefined ? { hint: c.input.hint } : {}),
+      })
     }
     for (const contribution of this.live.contributions.values()) {
       if (!contribution.available(session)) continue

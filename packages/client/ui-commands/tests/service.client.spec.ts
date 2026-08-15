@@ -9,12 +9,14 @@
  */
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
+import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { CommandResult } from '@deepseek-ai/dsh-commands/types'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-client-runtime/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ClientSessionContext, ConsumeTokenRequest, InputTriggerPick, InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { CommandContribution, CommandDecoration, CommandUiSpec, SelectOption } from '../src/client/contract.ts'
 import type { CommandDescriptor } from '../src/client/directory.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { CommandUiRuntime } from '../src/client/service.ts'
 
 const sid = (k: string): SessionId => k as SessionId
@@ -39,6 +41,8 @@ interface BenchOptions {
   commands?: (payload: { sessionId: SessionId }) => Promise<{ commands: CommandDescriptor[] }>
   execute?: (payload: { sessionId: SessionId; line: string }) => Promise<ExecuteValue>
   addressed?: SessionId
+  /** Active locale for the command-namespace dictionaries; absent = no locale registry. */
+  locale?: 'zh' | 'en'
 }
 
 /**
@@ -121,6 +125,12 @@ async function bench(opts: BenchOptions = {}) {
     },
   })
   ctx.provide('remote.commands', commandsRemote)
+  // A scripted locale registry mirroring the real lookup chain over the
+  // command-namespace dictionaries; absent by default (the service treats the
+  // missing registry as "no localization").
+  if (opts.locale !== undefined) {
+    ctx.provide('locale', { bind: () => makeTranslate(opts.locale === 'zh' ? zh : en) })
+  }
   const executions: Array<{ sessionId: SessionId; name: string; result: CommandResult }> = []
   ctx.on('command/executed', (sessionId, name, result) => {
     executions.push({ sessionId, name, result })
@@ -273,6 +283,43 @@ describe('candidates', () => {
     const { command, source } = await bench()
     command.register(themeContribution({ name: 'plan' }))
     await expect(source.candidates(proj('s1'), req(''))).rejects.toThrow('collides with a host command')
+  })
+
+  it('localizes known host command descriptions under the zh locale', async () => {
+    const { source } = await bench({ locale: 'zh' })
+    const rows = await source.candidates(proj('s1'), req(''))
+    expect(rows).toEqual([
+      { name: 'plan', description: '进入或退出计划模式' },
+      { name: 'goal', description: '设置或查看长任务的目标', hint: 'goal text' },
+    ])
+  })
+
+  it('keeps host command descriptions verbatim under the en locale', async () => {
+    const { source } = await bench({ locale: 'en' })
+    const rows = await source.candidates(proj('s1'), req(''))
+    expect(rows).toEqual([
+      { name: 'plan', description: 'Enter or leave plan mode' },
+      { name: 'goal', description: 'set or view the goal for a long-running task', hint: 'goal text' },
+    ])
+  })
+
+  it('falls back to the host description for unknown commands and without a locale registry', async () => {
+    const commands: CommandDescriptor[] = [
+      { name: 'mystery', description: 'host text' },
+      { name: 'plan', description: 'bare kind' },
+    ]
+    const zhRows = await (await bench({ locale: 'zh', commands: () => Promise.resolve({ commands }) }))
+      .source.candidates(proj('s1'), req(''))
+    expect(zhRows).toEqual([
+      { name: 'mystery', description: 'host text' },
+      { name: 'plan', description: '进入或退出计划模式' },
+    ])
+    const bareRows = await (await bench({ commands: () => Promise.resolve({ commands }) }))
+      .source.candidates(proj('s1'), req(''))
+    expect(bareRows).toEqual([
+      { name: 'mystery', description: 'host text' },
+      { name: 'plan', description: 'bare kind' },
+    ])
   })
 
 })
