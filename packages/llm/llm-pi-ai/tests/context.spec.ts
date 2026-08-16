@@ -3,7 +3,7 @@ import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { CallId, createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
-import { toPiContext } from '../src/context.ts'
+import { foldDescribedImages, toPiContext } from '../src/context.ts'
 import { toPiAssistant } from '../src/replay.ts'
 
 const ref: ImageAttachmentRef = {
@@ -78,6 +78,17 @@ describe('pi-ai request context conversion', () => {
       toolCallId: callId,
       content: [{ type: 'image', attachment: ref }],
     }])]))).toThrow(/durable attachment service/)
+  })
+
+  it('folds bridge-described images into text for a text-only model', () => {
+    const messages = foldDescribedImages([user([
+      { type: 'text', text: '请分析：' },
+      { type: 'image', attachment: ref, description: '一只橙色猫坐在窗边。' },
+    ])])
+
+    expect(toPiContext(request(messages))).toMatchObject({
+      messages: [{ role: 'user', content: '请分析：[图片内容]\n一只橙色猫坐在窗边。' }],
+    })
   })
 
   it('resolves user and tool-result images while preserving explicit fallbacks', async () => {

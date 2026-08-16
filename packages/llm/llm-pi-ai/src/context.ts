@@ -10,20 +10,44 @@ import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { Context as PiContext, ImageContent, Message as PiMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
 import { toPiAssistant } from './replay.ts'
 
-/** Join the text blocks of a harness message. */
+/** Convert bridge-described images into text for a text-only pi-ai model. */
+function blockText(block: ContentBlock): string {
+  if (block.type === 'text') return block.text
+  if (block.type === 'image') return block.description === undefined ? '' : `[图片内容]\n${block.description}`
+  if (block.type === 'tool-result') return toolResultText(block.content)
+  return ''
+}
+
+/** Join direct text and hidden vision-bridge descriptions from one harness message. */
 function flattenText(message: Message): string {
   return message.content
-    .filter(block => block.type === 'text')
-    .map(block => block.text)
+    .filter(block => block.type !== 'tool-result')
+    .map(blockText)
     .join('')
 }
 
-
 /** Flatten text recursively inside one tool result. */
 function toolResultText(blocks: readonly ContentBlock[]): string {
-  return blocks.map(block => block.type === 'text'
-    ? block.text
-    : block.type === 'tool-result' ? toolResultText(block.content) : '').join('')
+  return blocks.map(blockText).join('')
+}
+
+/** True when a content tree still contains an image without a bridge description. */
+export function contentHasUndescribedImage(content: readonly ContentBlock[]): boolean {
+  return content.some(block => (block.type === 'image' && block.description === undefined)
+    || (block.type === 'tool-result' && contentHasUndescribedImage(block.content)))
+}
+
+function foldBlock(block: ContentBlock): ContentBlock {
+  if (block.type === 'image' && block.description !== undefined) {
+    return { type: 'text', text: `[图片内容]\n${block.description}` }
+  }
+  if (block.type === 'tool-result') return { ...block, content: block.content.map(foldBlock) }
+  return block
+}
+
+/** Replace bridge-described images with text before a text-only provider sees them. */
+export function foldDescribedImages(messages: readonly Message[]): Message[] {
+  return messages.map(message => ({ ...message, content: message.content.map(foldBlock) }))
 }
 
 async function userContent(
