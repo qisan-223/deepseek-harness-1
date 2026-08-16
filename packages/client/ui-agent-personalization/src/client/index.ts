@@ -12,7 +12,8 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: pulls the ctx.remote merge used by settingsScope.bind.
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import {
-  AGENT_PERSONALIZATION_NAMESPACE, DEFAULT_PERSONALIZATION, type AgentPersonalizationSettings,
+  AGENT_PERSONALIZATION_NAMESPACE, DEFAULT_PERSONALIZATION,
+  type AgentPersonalizationSettings, type MemoryRecord,
 } from '../personalization-settings.ts'
 import { PersonalizationSection, type PersonalizationSectionInjected } from './PersonalizationSection.tsx'
 import { en, zh, type PersonalizationKey } from './locales.ts'
@@ -54,7 +55,11 @@ export function apply(ctx: ClientContext): void {
     store.set({ ...store.getSnapshot(), customInstructions: text })
     void scope.set('customInstructions', text)
   }
-  const setMemories = (memories: string[]): void => {
+  const setMemoryEnabled = (on: boolean): void => {
+    store.set({ ...store.getSnapshot(), memoryEnabled: on })
+    void scope.set('memoryEnabled', on)
+  }
+  const setMemories = (memories: MemoryRecord[]): void => {
     store.set({ ...store.getSnapshot(), memories })
     void scope.set('memories', memories)
   }
@@ -63,6 +68,7 @@ export function apply(ctx: ClientContext): void {
   const injected = (): PersonalizationSectionInjected => ({
     useSnapshot,
     setCustomInstructions,
+    setMemoryEnabled,
     setMemories,
     t,
     writable,
