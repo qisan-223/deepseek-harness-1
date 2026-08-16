@@ -9,7 +9,9 @@ import {
 import type {
   BusyEnterBehavior, ComposerSubmitGesture, InputSubmitMode,
 } from '../contract/composer-submission.ts'
-import { BUSY_ENTER_FIELD, DEFAULT_BUSY_ENTER_BEHAVIOR } from '../../submission-settings.ts'
+import {
+  BUSY_ENTER_FIELD, DEFAULT_BUSY_ENTER_BEHAVIOR, IMAGE_BRIDGE_ENABLED_FIELD,
+} from '../../submission-settings.ts'
 import type { ConversationSettings } from '../../submission-settings.ts'
 
 export { DEFAULT_BUSY_ENTER_BEHAVIOR } from '../../submission-settings.ts'
@@ -22,6 +24,8 @@ export { DEFAULT_BUSY_ENTER_BEHAVIOR } from '../../submission-settings.ts'
 export class ComposerSubmissionPolicy {
   /** Reactive preference source for the Settings row. */
   readonly busyEnter: SnapshotStore<BusyEnterBehavior> = createSnapshotStore(DEFAULT_BUSY_ENTER_BEHAVIOR)
+  /** Reactive image-bridge preference source for the Settings row. */
+  readonly imageBridgeEnabled: SnapshotStore<boolean> = createSnapshotStore(true)
   private readonly host: SettingsScope<ConversationSettings> | undefined
 
   /**
@@ -67,13 +71,23 @@ export class ComposerSubmissionPolicy {
     void this.host?.set(BUSY_ENTER_FIELD, behavior)
   }
 
+  /** Change whether text-only models may use the GLM image bridge. */
+  setImageBridgeEnabled(enabled: boolean): void {
+    if (this.imageBridgeEnabled.getSnapshot() === enabled) return
+    this.imageBridgeEnabled.set(enabled)
+    void this.host?.set(IMAGE_BRIDGE_ENABLED_FIELD, enabled)
+  }
+
   /**
    * Adopt the scope's accepted durable behavior without writing it back.
    * @param host - the constructor-narrowed scope driving this adoption.
    */
   private adopt(host: SettingsScope<ConversationSettings>): void {
     const section = host.getSnapshot().value
-    if (section === undefined || this.busyEnter.getSnapshot() === section.busyEnter) return
-    this.busyEnter.set(section.busyEnter)
+    if (section === undefined) return
+    if (this.busyEnter.getSnapshot() !== section.busyEnter) this.busyEnter.set(section.busyEnter)
+    if (this.imageBridgeEnabled.getSnapshot() !== section.imageBridgeEnabled) {
+      this.imageBridgeEnabled.set(section.imageBridgeEnabled)
+    }
   }
 }

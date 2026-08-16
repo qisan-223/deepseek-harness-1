@@ -128,6 +128,18 @@ const WEB_SETTINGS_NAMESPACES = [
   'agent-loop', 'shell', 'locale', 'permission', 'ui-conversation', 'ui-theme', 'web-search-deepseek',
 ] as const
 
+/** Durable product setting controlling the optional text-model image bridge. */
+const IMAGE_BRIDGE_SETTINGS_NAMESPACE = 'ui-conversation'
+const IMAGE_BRIDGE_ENABLED_FIELD = 'imageBridgeEnabled'
+
+/** Read the image bridge preference without coupling Host code to the client package. */
+function imageBridgeEnabled(ctx: Context): boolean {
+  const settings = ctx.get('settings')
+  if (settings === undefined) return true
+  const section = settings.get(settingsNamespace(IMAGE_BRIDGE_SETTINGS_NAMESPACE)) as Record<string, unknown> | undefined
+  return section?.[IMAGE_BRIDGE_ENABLED_FIELD] !== false
+}
+
 /** Provider work budget: at most 100 calls and 2,000 inspected hits. */
 const SESSION_SEARCH_PROVIDER_CALL_LIMIT = 100
 
@@ -290,6 +302,45 @@ function contentHasUndescribedImage(content: readonly ContentBlock[]): boolean {
 /** True when the current model-visible surface contains an undescribed image. */
 function messagesHaveUndescribedImage(messages: readonly { content: readonly ContentBlock[] }[]): boolean {
   return messages.some(message => contentHasUndescribedImage(message.content))
+}
+
+/**
+ * Describe raw images already persisted in a session before switching to a
+ * text-only model. The replacement keeps the same message id and attachment,
+ * so the UI thumbnail remains intact while the text-only serializer gains the
+ * hidden description field it needs.
+ */
+async function bridgeSessionImages(ctx: Context, agent: Agent): Promise<void> {
+  const events = agent.session.events
+  const surfaceNodes = [...agent.session.surface.nodes]
+  for (const seq of surfaceNodes) {
+    const event = events[seq]
+    if (event?.type !== 'user/message' || !contentHasUndescribedImage(event.data.content)) continue
+    const content: ContentBlock[] = []
+    let changed = false
+    for (const block of event.data.content) {
+      if (block.type !== 'image' || block.description !== undefined) {
+        content.push(block)
+        continue
+      }
+      const stored = await ctx.attachments.readImage(block.attachment)
+      const [described] = await bridgePromptImages(ctx, [{
+        type: 'image',
+        mediaType: stored.ref.mediaType,
+        data: Buffer.from(stored.data).toString('base64'),
+      }])
+      if (described?.type !== 'image' || described.description === undefined) {
+        throw new AttachmentError('The vision bridge did not return an image description.', 'VISION_BRIDGE_FAILED')
+      }
+      content.push({ ...block, description: described.description })
+      changed = true
+    }
+    if (!changed) continue
+    agent.session.append('user/message', { ...event.data, content }, {
+      surfaceOp: { op: 'replace', start: seq, end: seq },
+      sourceEventSeqs: [seq],
+    })
+  }
 }
 
 /** Resolve the first reference matching one opaque id. */
@@ -2353,11 +2404,32 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             if (pendingImage || messagesHaveUndescribedImage(found.agent.session.deriveMessages())) {
               const info = await ctx.llm.resolveModelInfo(resolved.provider, resolved.model)
               if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
-                return err(request, {
-                  code: 'model-unavailable',
-                  message: `Model "${resolved.model}" does not accept image input, but this session already contains images; select an image-capable model.`,
-                  details: { provider, model },
-                })
+                if (!imageBridgeEnabled(ctx)) {
+                  return err(request, {
+                    code: 'model-unavailable',
+                    message: `Model "${resolved.model}" does not accept image input; enable the image understanding bridge or select an image-capable model.`,
+                    details: { provider, model },
+                  })
+                }
+                // Pending images are not durable attachments yet, so they cannot
+                // be bridged during a model switch. Durable history can be
+                // prepared when the vision bridge is configured.
+                if (pendingImage) {
+                  return err(request, {
+                    code: 'model-unavailable',
+                    message: `Model "${resolved.model}" does not accept image input, but this session has a pending image; select an image-capable model or send it first.`,
+                    details: { provider, model },
+                  })
+                }
+                if (await resolveVisionApiKey(ctx) === undefined) {
+                  return err(request, {
+                    code: 'model-unavailable',
+                    message: `Model "${resolved.model}" does not accept image input, but this session already contains images; configure GLM_VISION_API_KEY or select an image-capable model.`,
+                    details: { provider, model },
+                  })
+                }
+                // Prepare existing durable images before committing the switch.
+                await bridgeSessionImages(ctx, found.agent)
               }
             }
             const selected: ModelSelection = {
@@ -2545,6 +2617,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               if (modelInfo.inputModalities !== undefined && !modelInfo.inputModalities.includes('image')) {
                 // The model cannot see images: convert them to text descriptions
                 // through the vision bridge instead of refusing the prompt.
+                if (!imageBridgeEnabled(ctx)) {
+                  throw new AttachmentError(
+                    'The selected model cannot accept images; enable the image understanding bridge or select an image-capable model.',
+                    'VISION_BRIDGE_DISABLED',
+                  )
+                }
                 effectiveContent = await bridgePromptImages(ctx, content)
               }
             }
