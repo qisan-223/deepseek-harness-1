@@ -2403,7 +2403,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               .some(message => contentHasUndescribedImage(message.content))
             if (pendingImage || messagesHaveUndescribedImage(found.agent.session.deriveMessages())) {
               const info = await ctx.llm.resolveModelInfo(resolved.provider, resolved.model)
-              if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
+              if (!info.inputModalities?.includes('image')) {
                 if (!imageBridgeEnabled(ctx)) {
                   return err(request, {
                     code: 'model-unavailable',
@@ -2614,7 +2614,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             if (hasImage) {
               const current = selectionFor(agent).current
               const modelInfo = await ctx.llm.resolveModelInfo(current.provider, current.model)
-              if (modelInfo.inputModalities !== undefined && !modelInfo.inputModalities.includes('image')) {
+              if (!modelInfo.inputModalities?.includes('image')) {
                 // The model cannot see images: convert them to text descriptions
                 // through the vision bridge instead of refusing the prompt.
                 if (!imageBridgeEnabled(ctx)) {
